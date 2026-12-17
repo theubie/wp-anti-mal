@@ -109,4 +109,14 @@ read -r -a flags <<< "${args/\/var\/log\/wp-check.log/cron.log}"
 ./scan "${flags[@]}" >/dev/null
 grep -q 'All done.' cron.log
 [[ ! -e digest ]]
-echo 'PASS inventory scanner, digest and cron example'
+# Cron may launch a link with a local config while the helper lives in the checkout.
+mkdir launch
+ln -s ../scan launch/check
+mv pantimal.conf launch/
+sed -i 's/Version: 4/Version: 5/' "$themes/new/style.css"
+./launch/check --log-file="$FIXTURE/log" >/dev/null
+grep -Fq 'version "theme new" "4" -> "5"' digest
+rm digest
+./launch/check --log-file="$FIXTURE/log" >/dev/null
+[[ ! -e digest ]]
+echo 'PASS inventory scanner, digest, cron example and symlink launcher'
