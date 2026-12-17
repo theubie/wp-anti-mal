@@ -38,6 +38,9 @@ INVENTORY_DIR="/var/lib/pantimal-inventory"
 # ======================================================================
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Keep config lookup relative to the launcher, but locate code in the real checkout.
+_SCANNER_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")" || exit 1
+_INVENTORY_HELPER="$(dirname -- "$_SCANNER_PATH")/inventory.py"
 # shellcheck disable=SC1091
 [[ -f /etc/pantimal.conf ]] && . /etc/pantimal.conf
 # shellcheck disable=SC1091
@@ -464,7 +467,7 @@ inventory_scan() {
     local docroot="$1" site="$2" action=scan result line
     [[ -n "$INVENTORY_DIR" ]] || return 0
     $DRY_RUN && action=preview
-    if ! result=$(python3 -I -S "$_SCRIPT_DIR/inventory.py" "$action" "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE"); then
+    if ! result=$(python3 -I -S "$_INVENTORY_HELPER" "$action" "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE"); then
         if $DRY_RUN; then
             log "[Dry Run] $site inventory unavailable"
         else
@@ -714,7 +717,7 @@ Findings:
     fi
     log "Digest submitted to ${ALERT_EMAIL}"
     for docroot in "${INVENTORY_ACK[@]}"; do
-        python3 -I -S "$_SCRIPT_DIR/inventory.py" ack "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE" ||
+        python3 -I -S "$_INVENTORY_HELPER" ack "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE" ||
             log "[ERROR] Inventory acknowledgement failed for $docroot; digest may repeat"
     done
 }
