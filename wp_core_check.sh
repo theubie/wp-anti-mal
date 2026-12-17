@@ -34,6 +34,7 @@ ALLOWED_MU_PLUGINS=("guard-users.php" "disable-rest-api.php")
 QUARANTINE_BASE="/var/log/pantimal-quarantine"
 
 LOCK_FILE="/var/lock/pantimal.lock"
+INVENTORY_DIR="/var/lib/pantimal-inventory"
 # ======================================================================
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +56,7 @@ WP_BIN="wp"
 WP_CLI=""
 
 ALERTS=()
+INVENTORY_ACK=()
 QUARANTINED=0
 
 timestamp() {
@@ -457,6 +459,35 @@ htaccess_looks_hostile() {
     grep -qE 'php_value[[:space:]]+auto_prepend|php_value[[:space:]]+auto_append|<FilesMatch.*\.php|eval\(|base64_decode' "$f" 2>/dev/null
 }
 
+# Keep inventory separate from WP-CLI and all repair/quarantine decisions.
+inventory_scan() {
+    local docroot="$1" site="$2" action=scan result line
+    [[ -n "$INVENTORY_DIR" ]] || return 0
+    $DRY_RUN && action=preview
+    if ! result=$(python3 -I -S "$_SCRIPT_DIR/inventory.py" "$action" "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE"); then
+        if $DRY_RUN; then
+            log "[Dry Run] $site inventory unavailable"
+        else
+            alert "$site inventory unavailable; check helper, state and permissions"
+        fi
+        return
+    fi
+    [[ -n "$result" ]] || return 0
+    while IFS= read -r line; do
+        line=${line#CHANGE }
+        if $DRY_RUN; then
+            log "[Dry Run] $site inventory $line"
+        elif [[ "$line" == BASELINE* ]]; then
+            log "$site inventory $line"
+        else
+            alert "$site inventory $line"
+        fi
+    done <<< "$result"
+    if ! $DRY_RUN && [[ "$result" == "CHANGE "* ]]; then
+        INVENTORY_ACK+=("$docroot")
+    fi
+}
+
 scan_site() {
     local SITE_DIR="$1"
     local DOCROOT="$2"
@@ -490,6 +521,8 @@ scan_site() {
 
     # Mitigate first so WP-CLI cannot load droppers as root.
     scan_and_quarantine_files "$DOCROOT" "$SITE_NAME"
+
+    inventory_scan "$DOCROOT" "$SITE_NAME"
 
     local OUTPUT=""
     if $FORCE_REINSTALL; then
@@ -671,13 +704,19 @@ Findings:
     for a in "${ALERTS[@]}"; do
         body+=" - ${a}"$'\n'
     done
-    if command -v mail >/dev/null 2>&1; then
-        printf '%s\n' "$body" | mail -s "$subject" "$ALERT_EMAIL" && log "Alert mail sent to ${ALERT_EMAIL}"
-    elif command -v mailx >/dev/null 2>&1; then
-        printf '%s\n' "$body" | mailx -s "$subject" "$ALERT_EMAIL" && log "Alert mail sent to ${ALERT_EMAIL}"
-    else
-        log "[ERROR] mail/mailx not found; could not send alert to ${ALERT_EMAIL}"
+    local mailer=mail docroot
+    if ! command -v mail >/dev/null 2>&1; then
+        mailer=mailx
     fi
+    if ! printf '%s\n' "$body" | "$mailer" -s "$subject" "$ALERT_EMAIL"; then
+        log "[ERROR] Digest submission failed; inventory changes retained"
+        return 1
+    fi
+    log "Digest submitted to ${ALERT_EMAIL}"
+    for docroot in "${INVENTORY_ACK[@]}"; do
+        python3 -I -S "$_SCRIPT_DIR/inventory.py" ack "$INVENTORY_DIR" "$docroot" 2>>"$LOG_FILE" ||
+            log "[ERROR] Inventory acknowledgement failed for $docroot; digest may repeat"
+    done
 }
 
 while IFS=$'\t' read -r site_dir docroot; do
