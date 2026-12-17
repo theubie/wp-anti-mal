@@ -24,6 +24,7 @@ Then it runs `wp core verify-checksums`. Extra “file should not exist” files
 ## Requirements
 
 - Bash, `flock`, WP-CLI
+- Python 3.8+ (standard library only) for inventory. Keep `inventory.py` beside `wp_core_check.sh` in a directory writable only by the operator.
 - Permission to read/write the site trees (typically root on shared hosting panels)
 - `mail` or `mailx` only if you want email alerts
 
@@ -39,10 +40,34 @@ sudo /opt/wp-anti-mal/wp_core_check.sh --dry-run --no-mail --no-symlinks
 Suggested cron (scan + quarantine only):
 
 ```cron
-*/15 * * * * /usr/bin/flock -n /var/lock/pantimal.lock /opt/wp-anti-mal/wp_core_check.sh --no-symlinks --append --log-file=/var/log/wp-check.log >/dev/null 2>&1
+*/10 * * * * /opt/wp-anti-mal/wp_core_check.sh --no-symlinks --append --log-file=/var/log/wp-check.log >/dev/null 2>&1
 ```
 
-The script also takes its own flock; the cron `flock` is extra safety.
+The script acquires its own lock. Wrapping it in another `flock` on the same file makes it exit before scanning.
+
+## Plugin and theme inventory
+
+The first complete scan records what is installed and logs the count and snapshot filename.
+Start on a reviewed site. The first snapshot is an observation, not a security verdict.
+Subsequent scans report additions, removals and version changes in the existing digest,
+including inactive plugins and themes. A planned update also produces a notice.
+Each notice includes the site and the UTC interval between observations. Inventory
+changes alone never trigger removal, repair or quarantine.
+
+The helper reads the first 8 KiB of root and one-level plugin PHP files and theme
+`style.css` files in standard `wp-content/plugins` and `wp-content/themes` directories.
+It reads headers after the scanner's initial file quarantine, without executing PHP.
+It does not detect edits with unchanged versions or changes reversed between scans.
+A missing directory, unreadable entry or symlink in the inventory path can cause an
+incomplete-read alert. Neither inventory is replaced on a failed collection.
+
+Each canonical docroot has a separate JSON snapshot. Keep the state directory outside
+all web roots, under a trusted parent, owned by the scanning user with mode 0700.
+A dry run previews inventory without saving or submitting its changes. With mail
+disabled or submission unsuccessful, changes remain queued for the next complete
+mail-enabled scan. A successful mail command acknowledges submission, not inbox delivery.
+
+Run `bash tests/inventory.sh` for a disposable check using simulated WP-CLI and mail.
 
 ## Configuration
 
@@ -59,6 +84,7 @@ Important variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `INVENTORY_DIR` | `/var/lib/pantimal-inventory` | Private state directory. Set to `""` to disable inventory. |
 | `ALERT_EMAIL` | empty | Digest recipient. Empty = no mail. |
 | `BASE_DIR` | `/var/www/clients` | Walks `client*/web*` (ISPConfig) or `web*` if those exist directly. |
 | `DOCROOT_NAME` | `web` | Folder inside each site that holds WordPress. |

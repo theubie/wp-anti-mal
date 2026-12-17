@@ -10,3 +10,7 @@ ALERT_EMAIL="you@example.com"
 # BASE_DIR="/var/www/clients"
 # DOCROOT_NAME="web"
 # QUARANTINE_BASE="/var/log/pantimal-quarantine"
+
+# Private scanner-owned directory (0700) outside all site roots.
+# Set to "" to disable plugin and theme inventory.
+# INVENTORY_DIR="/var/lib/pantimal-inventory"
