@@ -149,7 +149,9 @@ echo "" >> "$LOG_FILE"
 
 # Names that are hostile only at docroot or wp-content root (not deep in themes).
 ROOT_BACKDOORS=("lock360.php" "wp-l0gin.php" "wp-theme.php" "wp-scripts.php" \
-"mah.php" "jp.php" "ext.php" "is.php" "radio.php")
+"mah.php" "jp.php" "ext.php" "is.php" "radio.php" \
+"shop.php" "goods.php" "control.php" "robot.php" \
+"phpinfo.php" "quick_fix.php")
 
 # Names that are hostile anywhere under the docroot except known-good trees.
 ANYWHERE_BACKDOORS=("site-health-0ebcc2b0d37a.php" "rest-api-compat.php" \
@@ -157,14 +159,15 @@ ANYWHERE_BACKDOORS=("site-health-0ebcc2b0d37a.php" "rest-api-compat.php" \
 "token-checker.php" "site-compat-layer.php" "wp-compat-layer.php" \
 "sso-loader.php" "index-loop.php" "index-boolean.php" "index-num.php" \
 "index-firewall.php" "index-beta.php" "update-checker-loop.php" \
-"track-generator-call.php" "cafccefhgc.php" "site-speed-insights-d6e7.php" \
-"smart-query-checker-bb8a.php")
+"track-generator-call.php" "cafccefhgc.php" "cafccefhgc.txt" \
+"site-speed-insights-d6e7.php" "smart-query-checker-bb8a.php" \
+"formatting-interface.php" "adpro.php")
 
 KEEP_THEMES=("twentytwentyfive" "twentytwentyfour" "twentytwentythree" "twentytwentytwo")
 
 file_looks_malicious() {
     local f="$1"
-    grep -qE 'AVRIL_START|e6a8b4fc615171b4|@eval\s*\(\s*\$_SERVER|FilesMan|W2S::|gzinflate\s*\(\s*base64_decode' "$f" 2>/dev/null
+    grep -qE 'AVRIL_START|e6a8b4fc615171b4|@eval\s*\(\s*\$_SERVER|FilesMan|W2S::|gzinflate\s*\(\s*base64_decode|GetBloginfoPointer|is_home_method|_e_restful' "$f" 2>/dev/null
 }
 
 is_known_good_dropin() {
@@ -269,6 +272,23 @@ scan_and_quarantine_files() {
             fi
         done < <(find "$DOCROOT/wp-content/mu-plugins" -maxdepth 1 -type f -name '*.php' 2>/dev/null)
     fi
+
+    # Known fake-plugin families (trojaned Yoast, hex-suffix guards, first-stage zip).
+    if [[ -d "$DOCROOT/wp-content/plugins" ]]; then
+        while IFS= read -r d; do
+            [[ -z "$d" ]] && continue
+            quarantine_file "$d" "$SITE_NAME"
+        done < <(find "$DOCROOT/wp-content/plugins" -mindepth 1 -maxdepth 1 -type d \
+            \( -name 'wordpress-seo-extended' -o -name 'adpro' \
+               -o -name 'core-seo-guard-*' -o -name 'native-image-guard-*' \) 2>/dev/null)
+        while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            if grep -qE 'GetBloginfoPointer|is_home_method|_e_restful' "$f" 2>/dev/null; then
+                quarantine_file "$(dirname "$f")" "$SITE_NAME"
+            fi
+        done < <(find "$DOCROOT/wp-content/plugins" -type f \
+            \( -name 'adpro.php' -o -name '*-wordpress-seo.php' -o -name 'class-handler.php' \) 2>/dev/null)
+    fi
 }
 
 quarantine_unowned_snippets() {
@@ -304,7 +324,7 @@ flag_attacker_admins() {
     local rows
     rows=$(wp_at "$DOCROOT" db query "SELECT u.user_login FROM wp_users u JOIN wp_usermeta m ON u.ID=m.user_id WHERE m.meta_key LIKE '%capabilities' AND m.meta_value LIKE '%administrator%' AND (
         u.user_login REGEXP '^(w2s_|wp2_|wp2s_|wpsvc_|nx_|wordpress_|wp_admin_|admin_mg)'
-        OR u.user_login IN ('backupadmin','itadmin','seomanager2026','whoadminknows','bennett','wpenginebot','wp-backup')
+        OR u.user_login IN ('backupadmin','itadmin','seomanager2026','whoadminknows','bennett','wpenginebot','wp-backup','newsfeed','wprss','blogauth','adminuser')
     )" --skip-column-names 2>/dev/null) || return 0
     [[ -z "$rows" ]] && return 0
     local login
@@ -316,14 +336,120 @@ flag_attacker_admins() {
 flag_option_blobs() {
     local DOCROOT="$1" SITE_NAME="$2"
     local rows
-    rows=$(wp_at "$DOCROOT" db query "SELECT option_name, LENGTH(option_value) FROM wp_options WHERE (option_name IN ('_wp_recovery_mode_data','_site_transient_health') OR option_name LIKE '_wp_core_settings_cache%') AND LENGTH(option_value) > 1000" --skip-column-names 2>/dev/null) || return 0
+    rows=$(wp_at "$DOCROOT" db query "SELECT option_name, LENGTH(option_value) FROM wp_options WHERE option_name IN ('db_version_key','_wp_recovery_mode_data','_site_transient_health') OR option_name LIKE '_wp_core_settings_cache%' OR (LENGTH(option_value) > 50000 AND option_value LIKE '%the_title_pic%')" --skip-column-names 2>/dev/null) || return 0
     [[ -z "$rows" ]] && return 0
     if $DRY_RUN; then
         log "[Dry Run] Would delete restorer option blobs on $SITE_NAME"
         return 0
     fi
-    wp_at "$DOCROOT" db query "DELETE FROM wp_options WHERE option_name IN ('_wp_recovery_mode_data','_site_transient_health') OR option_name LIKE '_wp_core_settings_cache%'" >/dev/null
+    wp_at "$DOCROOT" db query "DELETE FROM wp_options WHERE option_name IN ('db_version_key','_wp_recovery_mode_data','_site_transient_health') OR option_name LIKE '_wp_core_settings_cache%'" >/dev/null
     alert "$SITE_NAME deleted restorer option blob(s)"
+}
+
+# Names and bodies seen in WP-DB malware (casino rewriters, admin-insert on comment, etc.).
+HOSTILE_DB_OBJECT_RE='wds_protect|after_insert_comment|wpuser|paysafecard|chanze|casino|FilesMan|AVRIL_START|GetBloginfoPointer|is_home_method|_e_restful|INSERT[[:space:]]+INTO[[:space:]]+[`'\''"]?wp_users'
+
+db_schema_priv_list() {
+    local DOCROOT="$1"
+    wp_at "$DOCROOT" db query "SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA = DATABASE() UNION SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE LIKE CONCAT('%', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '%')" --skip-column-names 2>/dev/null
+}
+
+db_has_schema_priv() {
+    local privs="$1" need="$2"
+    echo "$privs" | grep -qxF "$need" && return 0
+    echo "$privs" | grep -qxF 'ALL PRIVILEGES' && return 0
+    echo "$privs" | grep -qxF 'ALL' && return 0
+    return 1
+}
+
+db_object_looks_hostile() {
+    echo "$1" | grep -qiE "$HOSTILE_DB_OBJECT_RE"
+}
+
+quarantine_sql_dump() {
+    local site="$1" label="$2" body="$3"
+    local dest_dir dest
+    dest_dir="${QUARANTINE_BASE}/$(date +%Y%m%d)/${site}"
+    dest="${dest_dir}/$(date +%H%M%S)-${label}.sql"
+    if $DRY_RUN; then
+        log "[Dry Run] Would dump $label -> $dest"
+        return 0
+    fi
+    mkdir -p "$dest_dir"
+    printf '%s\n' "$body" > "$dest"
+    chmod 600 "$dest" 2>/dev/null || true
+    QUARANTINED=$((QUARANTINED + 1))
+    alert "$site quarantined $label -> $dest"
+}
+
+# WP-CLI db query using the site wp-config user. Empty trigger/event lists are
+# only trustworthy if that user has TRIGGER / EVENT (GRANT ALL includes both).
+scan_triggers_and_events() {
+    local DOCROOT="$1" SITE_NAME="$2"
+    local privs has_trigger=false has_event=false
+    local names name dump
+
+    privs=$(db_schema_priv_list "$DOCROOT") || privs=""
+    if [[ -z "$privs" ]]; then
+        alert "$SITE_NAME cannot determine DB grants (information_schema privilege tables empty or query failed). TRIGGER and EVENT scans skipped — do not treat this site as clean of DB implants."
+        return 0
+    fi
+
+    db_has_schema_priv "$privs" TRIGGER && has_trigger=true
+    db_has_schema_priv "$privs" EVENT && has_event=true
+
+    if ! $has_trigger; then
+        alert "$SITE_NAME WP DB user lacks TRIGGER privilege. Cannot list or drop triggers; an empty result is not a clean bill of health. GRANT TRIGGER, EVENT ON this database to the WordPress DB user (GRANT ALL includes both)."
+    fi
+    if ! $has_event; then
+        alert "$SITE_NAME WP DB user lacks EVENT privilege. Cannot list or drop scheduled events; an empty result is not a clean bill of health. GRANT TRIGGER, EVENT ON this database to the WordPress DB user (GRANT ALL includes both)."
+    fi
+
+    if $has_trigger; then
+        names=$(wp_at "$DOCROOT" db query "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()" --skip-column-names 2>/dev/null) || names=""
+        while IFS= read -r name; do
+            [[ -z "$name" || "$name" == Success:* ]] && continue
+            if [[ ! "$name" =~ ^[A-Za-z0-9_]+$ ]]; then
+                alert "$SITE_NAME unexpected trigger name (left in place): ${name}"
+                continue
+            fi
+            dump=$(wp_at "$DOCROOT" db query "SHOW CREATE TRIGGER \`${name}\`" 2>/dev/null) || dump=""
+            if db_object_looks_hostile "${name} ${dump}"; then
+                quarantine_sql_dump "$SITE_NAME" "trigger-${name}" "$dump"
+                if $DRY_RUN; then
+                    log "[Dry Run] Would DROP TRIGGER ${name} on $SITE_NAME"
+                else
+                    wp_at "$DOCROOT" db query "DROP TRIGGER IF EXISTS \`${name}\`" >/dev/null
+                    alert "$SITE_NAME dropped hostile trigger ${name}"
+                fi
+            else
+                alert "$SITE_NAME unexpected trigger (left in place): ${name}"
+            fi
+        done <<< "$names"
+    fi
+
+    if $has_event; then
+        names=$(wp_at "$DOCROOT" db query "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE()" --skip-column-names 2>/dev/null) || names=""
+        while IFS= read -r name; do
+            [[ -z "$name" || "$name" == Success:* ]] && continue
+            if [[ ! "$name" =~ ^[A-Za-z0-9_]+$ ]]; then
+                alert "$SITE_NAME unexpected event name (left in place): ${name}"
+                continue
+            fi
+            dump=$(wp_at "$DOCROOT" db query "SHOW CREATE EVENT \`${name}\`" 2>/dev/null) || dump=""
+            if db_object_looks_hostile "${name} ${dump}"; then
+                quarantine_sql_dump "$SITE_NAME" "event-${name}" "$dump"
+                if $DRY_RUN; then
+                    log "[Dry Run] Would DROP EVENT ${name} on $SITE_NAME"
+                else
+                    wp_at "$DOCROOT" db query "DROP EVENT IF EXISTS \`${name}\`" >/dev/null
+                    alert "$SITE_NAME dropped hostile event ${name}"
+                fi
+            else
+                alert "$SITE_NAME unexpected event (left in place): ${name}"
+            fi
+        done <<< "$names"
+    fi
 }
 
 htaccess_looks_hostile() {
@@ -424,6 +550,7 @@ scan_site() {
     quarantine_unowned_snippets "$DOCROOT" "$SITE_NAME"
     flag_attacker_admins "$DOCROOT" "$SITE_NAME"
     flag_option_blobs "$DOCROOT" "$SITE_NAME"
+    scan_triggers_and_events "$DOCROOT" "$SITE_NAME"
 
     local HTACCESS="$DOCROOT/.htaccess"
     if $REPAIR_MODE || $FORCE_REINSTALL; then

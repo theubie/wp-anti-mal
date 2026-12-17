@@ -15,6 +15,7 @@ For each WordPress docroot, **before** any `wp` command loads the site:
 5. If you set `SNIPPET_OWNER_MARK`, deactivate Code Snippets that do not contain that mark.
 6. Delete known restorer option blobs (`_wp_recovery_mode_data`, `_site_transient_health`, `_wp_core_settings_cache*`).
 7. Log leftover administrator logins that match common attacker name patterns.
+8. Via `wp db query` (the site’s WordPress DB user): list **triggers** and **events**. Hostile ones (casino rewriters, `after_insert_comment` admin-insert, etc.) are dumped to quarantine then dropped. Any other trigger/event is alerted and left in place. If that user lacks `TRIGGER` or `EVENT` (typical when they do not have `GRANT ALL` on the site database), PantiMal **alerts** — an empty list is not treated as clean.
 
 Then it runs `wp core verify-checksums`. Extra “file should not exist” files are **left in place** unless they match a malware signature (new official core files are no longer deleted blindly).
 
@@ -67,7 +68,9 @@ Important variables:
 
 ### Email
 
-Set `ALERT_EMAIL` or pass `--alert-email=you@example.com`. A single digest is sent **only when there are findings** (quarantine, checksum fail, unowned snippet, attacker-shaped admin, restorer option). `--no-mail` skips sending.
+Set `ALERT_EMAIL` or pass `--alert-email=you@example.com`. A single digest is sent **only when there are findings** (quarantine, checksum fail, unowned snippet, attacker-shaped admin, restorer option, missing `TRIGGER`/`EVENT` grants, hostile or unexpected DB triggers/events). `--no-mail` skips sending.
+
+The trigger/event scan uses the WordPress DB user from `wp-config.php`. It needs `TRIGGER` and `EVENT` on that database (`GRANT ALL` includes both). If those grants are missing, you get an alert so a locked-down user is not mistaken for a clean schema.
 
 ### Code Snippets owner tag
 
